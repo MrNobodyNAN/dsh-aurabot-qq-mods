@@ -12,21 +12,24 @@ function Line({ label, hint, children }) {
   return h(ui.Row, { label, hint }, children)
 }
 
-return function TtsConsole({ toast, reload }) {
+return function TtsConsole({ toast }) {
   const [st, setSt] = useState(null)
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState('')
   const [form, setForm] = useState({})
+  const [dirty, setDirty] = useState(false)
   const [text, setText] = useState('那我先撤了啊，明天再战。')
   const [audio, setAudio] = useState(null)
   const [voices, setVoices] = useState(null)
   const [files, setFiles] = useState(null)
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (refreshForm = true) => {
     try {
       const r = await call('/get')
       if (!r || r.ok === false) throw new Error((r && r.message) || '读不到配置')
       setSt(r)
+      setErr('')
+      if (!refreshForm) return
       const c = r.config || {}
       const f = c.filters || {}
       setForm({
@@ -44,7 +47,7 @@ return function TtsConsole({ toast, reload }) {
         tailPad: f.tailPad == null ? 0 : f.tailPad,
         ffmpeg: f.ffmpeg || '',
       })
-      setErr('')
+      setDirty(false)
     } catch (e) {
       setErr(String(e.message || e))
     }
@@ -54,7 +57,23 @@ return function TtsConsole({ toast, reload }) {
     load()
   }, [load])
 
-  const up = (k, v) => setForm((old) => ({ ...old, [k]: v }))
+  const up = (k, v) => {
+    setDirty(true)
+    setForm((old) => ({ ...old, [k]: v }))
+  }
+
+  async function installScript() {
+    setBusy('install')
+    try {
+      const r = await call('/install', { update: st.scriptState === 'updatable' })
+      toast(r.message, r.ok ? 'ok' : 'err')
+      await load(false)
+    } catch (e) {
+      toast(String(e.message || e), 'err')
+    } finally {
+      setBusy('')
+    }
+  }
 
   async function saveAll() {
     setBusy('save')
@@ -79,8 +98,8 @@ return function TtsConsole({ toast, reload }) {
       const r = await call('/set', { patch })
       toast(r.message || (r.ok ? '存好了' : '没存上'), r.ok === false ? 'err' : 'ok')
       if (r.ok !== false) {
+        setAudio(null)
         await load()
-        if (reload) reload()
       }
     } catch (e) {
       toast('保存出错：' + String(e.message || e), 'err')
@@ -91,6 +110,7 @@ return function TtsConsole({ toast, reload }) {
 
   async function doTest() {
     setBusy('test')
+    setAudio(null)
     try {
       const r = await call('/test', { text })
       if (r.ok === false) {
@@ -147,12 +167,13 @@ return function TtsConsole({ toast, reload }) {
   if (!st) return h(ui.Card, { title: '百炼语音设置' }, h('div', { className: 'ab-muted' }, '读配置中…'))
 
   const c = st.config || {}
+  const canTest = st.ttsActive && c.apiKeySet && !dirty && !busy && text.trim()
 
   const voiceRows = (voices && voices.list ? voices.list : []).map((v, i) => {
     const isCur = v.voice === voices.current
     const tail = isCur
       ? h('span', { className: 'ab-small', style: { color: '#4ade80' } }, '当前')
-      : h(ui.Btn, { small: true, onClick: () => { up('voice', v.voice); toast('点「保存全部改动」才生效', 'ok') } }, '用这个')
+      : h(ui.Btn, { small: true, onClick: () => { up('voice', v.voice); toast('保存百炼设置后生效', 'ok') } }, '用这个')
     return h(
       'div',
       { key: i, style: { display: 'flex', gap: 8, padding: '3px 0', fontSize: 12, alignItems: 'center' } },
@@ -179,61 +200,64 @@ return function TtsConsole({ toast, reload }) {
 
   const apiCard = h(
     ui.Card,
-    { title: '百炼语音接口', desc: '配置保存在 local/tts.config.json；修改后点下方「保存全部改动」。' },
-    st.ttsScript ? null : h('div', { className: 'ab-note', style: { marginTop: 10 } }, '尚未安装语音脚本。', h(ui.Btn, { small: true, onClick: async () => { const r = await call('/install', {}); toast(r.message, r.ok ? 'ok' : 'err'); await load() } }, '安装脚本')),
-    st.exists ? null : h('div', { className: 'ab-note err', style: { marginTop: 10 } }, '⚠️ 没找到 tts.config.json，点保存会新建一份。'),
-    h(Line, { label: '域名 baseUrl', hint: '只到 .com 为止' }, h('input', { className: inp, value: form.baseUrl, placeholder: 'https://xxx.cn-beijing.maas.aliyuncs.com', onChange: (e) => up('baseUrl', e.target.value) })),
+    { title: '百炼语音接口' },
+    st.scriptState === 'missing' || st.scriptState === 'updatable'
+      ? h('div', { className: 'ab-note ab-flex' }, st.ttsScript ? '本地语音脚本有更新。' : '尚未安装百炼语音脚本。', h(ui.Btn, { small: true, disabled: Boolean(busy), onClick: installScript }, st.ttsScript ? '更新脚本' : '安装脚本'))
+      : st.scriptState === 'custom' ? h('div', { className: 'ab-note' }, '本机使用自定义语音脚本，其参数支持范围以脚本为准。') : null,
+    st.ttsScript && !st.ttsActive ? h('div', { className: 'ab-note' }, '请在「本地接口」页开启语音合成。') : null,
+    h(Line, { label: '服务地址', hint: '填百炼业务空间的域名' }, h('input', { className: inp, value: form.baseUrl, 'aria-label': '服务地址', placeholder: 'https://xxx.cn-beijing.maas.aliyuncs.com', onChange: (e) => up('baseUrl', e.target.value) })),
     h(Line, { label: 'API Key', hint: '保存在本机；留空保留已有密钥' }, h('input', { className: inp, type: 'password', value: form.apiKey, placeholder: c.apiKeySet ? '已配置（不修改请留空）' : '填写百炼 API Key', onChange: (e) => up('apiKey', e.target.value) })),
-    h(Line, { label: '模型 model' }, h('input', { className: inp, value: form.model, placeholder: 'qwen-audio-3.1-tts-flash', onChange: (e) => up('model', e.target.value) })),
-    h(Line, { label: '音色 voice', hint: '复刻音色那一长串' }, h('input', { className: inp, value: form.voice, onChange: (e) => up('voice', e.target.value) })),
+    h(Line, { label: '模型' }, h('input', { className: inp, value: form.model, 'aria-label': '模型', placeholder: 'qwen-audio-3.1-tts-flash', onChange: (e) => up('model', e.target.value) })),
+    h(Line, { label: '音色', hint: '填写与模型匹配的音色 ID' }, h('input', { className: inp, value: form.voice, 'aria-label': '音色', placeholder: form.model === c.model ? c.defaultVoice : '', onChange: (e) => up('voice', e.target.value) })),
     h(
       'div',
       { style: { display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap', alignItems: 'center' } },
-      h(ui.Btn, { small: true, disabled: busy === 'voices', onClick: doVoices }, busy === 'voices' ? '查…' : '查可用音色'),
-      h('span', { className: 'ab-muted ab-small' }, 'API Key：' + (c.apiKeySet ? '已配置' : '❌ 没配')),
-      h('span', { className: 'ab-muted ab-small' }, '输出格式：' + (c.format || 'wav') + ' · 缓存：' + (c.cache === false ? '关' : '开')),
+      h(ui.Btn, { small: true, disabled: Boolean(busy) || !c.apiKeySet, onClick: doVoices }, busy === 'voices' ? '查询中…' : '查询已保存账号的音色'),
     ),
     voicesBox,
   )
 
   const sayCard = h(
     ui.Card,
-    { title: '说法', desc: '这两项决定「像不像真人在随口讲」。一次只改一个，好比较。' },
-    h(Line, { label: '语速 speechRate', hint: '1 = 原速，1.05 略快' },
-      h('input', { className: inp, type: 'number', step: '0.01', min: '0.5', max: '2', value: form.speechRate, onChange: (e) => up('speechRate', e.target.value) })),
+    { title: '语速与语气' },
+    h(Line, { label: '语速', hint: '1 为原速，范围 0.5–2' },
+      h('input', { className: inp, 'aria-label': '语速', type: 'number', step: '0.01', min: '0.5', max: '2', value: form.speechRate, onChange: (e) => up('speechRate', e.target.value) })),
     h(
       'div',
       { style: { padding: '8px 0 0' } },
-      h('div', { style: { fontSize: 13, marginBottom: 4 } }, '语气基底 instruction'),
-      h('textarea', { className: 'ab-textarea', rows: 4, value: form.instruction, style: { width: '100%', boxSizing: 'border-box' }, onChange: (e) => up('instruction', e.target.value) }),
-      h(Hint, null, '一句中文说明怎么讲。别堆播音腔描述；情绪细分交给人格里的【语气】标记。'),
+      h('label', { htmlFor: 'qwen-tts-instruction', style: { display: 'block', fontSize: 13, marginBottom: 4 } }, '基础语气'),
+      h('textarea', { id: 'qwen-tts-instruction', className: 'ab-textarea', rows: 3, value: form.instruction, style: { width: '100%', boxSizing: 'border-box' }, onChange: (e) => up('instruction', e.target.value) }),
+      h(Hint, null, '写一句对话风格。单句可在开头加【困】等情绪标签。'),
     ),
-    h(Line, { label: 'seed', hint: '复刻音色下基本不影响' },
-      h('input', { className: inp, type: 'number', min: '0', max: '65535', value: form.seed, onChange: (e) => up('seed', e.target.value) })),
-    h(Line, { label: '分段上限', hint: '长文本按句号切段' },
-      h('input', { className: inp, type: 'number', min: '50', max: '2000', value: form.maxCharsPerSegment, onChange: (e) => up('maxCharsPerSegment', e.target.value) })),
-    h(Line, { label: '采样率', hint: '自适应，别乱改' },
-      h('input', { className: inp, type: 'number', step: '1000', value: form.sampleRate, onChange: (e) => up('sampleRate', e.target.value) })),
   )
 
   const fxCard = h(
     ui.Card,
-    { title: '音频层（ffmpeg 后期）', desc: '压一下塑料感、补尾巴那口气。找不到 ffmpeg 会自动跳过，不影响发语音。' },
-    h(Line, { label: '开关' }, h(ui.Switch, { on: Boolean(form.filtersEnabled), onChange: (v) => up('filtersEnabled', v) })),
-    h(Line, { label: '强度 preset' },
-      h(ui.Select, {
-        value: form.preset,
-        onChange: (v) => up('preset', v),
+    { title: '高级设置' },
+    h('details', { className: 'ab-pool' },
+      h('summary', null, '采样率、分段与音频处理'),
+      h(Line, { label: '合成种子' },
+        h('input', { className: inp, type: 'number', min: '0', max: '65535', value: form.seed, onChange: (e) => up('seed', e.target.value) })),
+      h(Line, { label: '分段上限', hint: '50–300 字，优先按句末标点切分' },
+        h('input', { className: inp, type: 'number', min: '50', max: '300', value: form.maxCharsPerSegment, onChange: (e) => up('maxCharsPerSegment', e.target.value) })),
+      h(Line, { label: '采样率' }, h(ui.Select, {
+        ariaLabel: '采样率', value: String(form.sampleRate), onChange: (v) => up('sampleRate', Number(v)),
+        options: [8000, 12000, 16000, 22050, 24000, 44100, 48000].map((v) => ({ value: String(v), label: `${v} Hz` })),
+      })),
+      h('h4', null, 'WAV 音频处理（ffmpeg）'),
+      h(Line, { label: '音频处理' }, h(ui.Switch, { label: '音频处理', on: Boolean(form.filtersEnabled), onChange: (v) => up('filtersEnabled', v) })),
+      h(Line, { label: '处理强度' }, h(ui.Select, {
+        ariaLabel: '处理强度', value: form.preset, onChange: (v) => up('preset', v),
         options: [
           { value: 'light', label: 'light（轻）' },
-          { value: 'medium', label: 'medium（中，推荐）' },
+          { value: 'medium', label: 'medium（中）' },
           { value: 'strong', label: 'strong（重）' },
         ],
       })),
-    h(Line, { label: '结尾留白 tailPad', hint: '单位秒；你说「结尾收音太快」就是它' },
-      h('input', { className: inp, type: 'number', step: '0.05', min: '0', max: '2', value: form.tailPad, onChange: (e) => up('tailPad', e.target.value) })),
-    h(Line, { label: 'ffmpeg 路径', hint: '留空自动找' },
-      h('input', { className: inp, value: form.ffmpeg, placeholder: '（自动找 local/bin/ffmpeg/…/ffmpeg.exe）', onChange: (e) => up('ffmpeg', e.target.value) })),
+      h(Line, { label: '结尾留白', hint: '单位为秒' },
+        h('input', { className: inp, type: 'number', step: '0.05', min: '0', max: '2', value: form.tailPad, onChange: (e) => up('tailPad', e.target.value) })),
+      h(Line, { label: 'ffmpeg 路径', hint: '留空自动查找' },
+        h('input', { className: inp, value: form.ffmpeg, onChange: (e) => up('ffmpeg', e.target.value) }))),
   )
 
   const playBox = audio
@@ -251,24 +275,26 @@ return function TtsConsole({ toast, reload }) {
 
   const testCard = h(
     ui.Card,
-    { title: '试听', desc: '只合成不发送；确认是这一版再发到 QQ。' },
-    h('textarea', { className: 'ab-textarea', rows: 3, value: text, style: { width: '100%', boxSizing: 'border-box' }, onChange: (e) => setText(e.target.value) }),
+    { title: '试听', desc: '使用已保存的配置合成。也可以单独发到主人 QQ。' },
+    h('textarea', { className: 'ab-textarea', 'aria-label': '试听文本', maxLength: 200, rows: 3, value: text, style: { width: '100%', boxSizing: 'border-box' }, onChange: (e) => { setText(e.target.value); setAudio(null) } }),
     h(
       'div',
       { style: { display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap', alignItems: 'center' } },
-      h(ui.Btn, { kind: 'primary', small: true, disabled: busy === 'test', onClick: doTest }, busy === 'test' ? '合成中…' : '合成试听'),
-      h(ui.Btn, { small: true, disabled: busy === 'send', onClick: doSend }, busy === 'send' ? '发送中…' : '发到 QQ'),
-      h(ui.Btn, { small: true, disabled: busy === 'save', onClick: saveAll }, busy === 'save' ? '保存中…' : '保存全部改动'),
+      h(ui.Btn, { kind: 'primary', small: true, disabled: !canTest, onClick: doTest }, busy === 'test' ? '合成中…' : '合成试听'),
+      h(ui.Btn, { small: true, disabled: !canTest, onClick: doSend }, busy === 'send' ? '发送中…' : '发到主人 QQ'),
+      dirty ? h('span', { className: 'ab-small ab-muted' }, '保存百炼设置后可试听。') : null,
     ),
     playBox,
     h(
       'div',
       { style: { marginTop: 12, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
       h(ui.Btn, { small: true, disabled: busy === 'files', onClick: doFiles }, '看最近的成品'),
-      files ? h('span', { className: 'ab-muted ab-small' }, (files.files || []).length + ' 个 · ' + files.dir) : null,
+      files ? h('span', { className: 'ab-muted ab-small' }, (files.files || []).length + ' 个') : null,
     ),
     files ? h('div', { style: { marginTop: 6, maxHeight: 140, overflow: 'auto' } }, fileRows) : null,
   )
 
-  return h('div', null, apiCard, sayCard, fxCard, testCard)
+  return h('div', { className: 'ab-grid' }, apiCard, sayCard, fxCard,
+    h('div', { className: 'ab-flex' }, h(ui.Btn, { kind: 'primary', disabled: !dirty || Boolean(busy), onClick: saveAll }, busy === 'save' ? '保存中…' : '保存百炼设置')),
+    testCard)
 }

@@ -1,7 +1,7 @@
 {
   "id": "qwen-tts",
   "name": "千问百炼语音",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "通过阿里云百炼合成语音，提供音色、语气及试听设置",
   "category": "creative",
   "tags": [

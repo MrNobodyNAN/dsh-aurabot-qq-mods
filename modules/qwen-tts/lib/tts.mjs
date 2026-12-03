@@ -42,7 +42,7 @@ const DEFAULTS = {
   retries: 1,
   cache: true,
   // 语气基底：怎么念。改这一条影响最大。
-  instruction: '用日常聊天说话的语气，像在手机上随口跟朋友讲话，语速略快，不要播音腔。中文。',
+  instruction: '用中文像跟朋友随口聊天一样说话，语气自然。',
   // 固定 seed，让同样的输入复现同样的结果（合法范围 0-65535）
   seed: 20261,
   // 句尾轻声修正（拼音 1-4 是四声，5 是轻声）
@@ -56,25 +56,27 @@ const DEFAULTS = {
   },
 }
 
-// 官方 flash 中文女声兜底（没配 voice 时用）
-const FALLBACK_VOICE = 'Cherry'
+const DEFAULT_VOICES = {
+  'qwen-audio-3.1-tts-flash': 'longanhuan_v3.1',
+  'qwen-audio-3.1-tts-plus': 'longanhuan_v3.1',
+}
 
 // 【语气】标记 -> instruction 里的补充描述。
 // 不映射官方 [sad] 这类标签：官方标签偏"演"，而且没有撒娇、害羞这些细分。
 const TONES = {
-  撒娇: '这一句在撒娇，声音软一点，尾音稍微拖一点点，别太用力。',
-  吐槽: '这一句在吐槽，语气随意、带点无语，别一字一顿，也别真的发火。',
-  困: '这一句很困，声音偏低、偏慢、含糊一点，像马上要睡着了。',
-  害羞: '这一句有点不好意思，声音小下去，说得比平时快一点。',
-  生气: '这一句有点火，语气冲一点，语速快一点。',
-  委屈: '这一句有点委屈，声音软下来，带一点闷。',
-  惊讶: '这一句在惊讶，语速快一点，语气往上扬。',
-  开心: '这一句很高兴，语气亮一点，往上扬。',
-  无语: '这一句很无语，语气平、慢，带一点叹气的感觉。',
-  认真: '这一句在认真说事，语气收敛，不撒娇。',
-  无奈: '这一句有点无奈，语气自然、轻轻叹口气。',
-  疑惑: '这一句有点疑惑，语气带一点好奇。',
-  卖萌: '这一句在卖萌，语气轻快可爱，不要太夸张。',
+  撒娇: '语气稍微柔软一点，像跟熟悉的朋友说话。',
+  吐槽: '语气随意，带一点调侃。',
+  困: '声音稍轻，带一点困意。',
+  害羞: '语气稍微收一点，带一点不好意思。',
+  生气: '语气稍微严肃一点，带一点不满。',
+  委屈: '声音稍轻，带一点委屈。',
+  惊讶: '语气带一点意外。',
+  开心: '语气明朗一点。',
+  无语: '略带一点无奈。',
+  认真: '语气认真平实。',
+  无奈: '略带一点无奈。',
+  疑惑: '语气带一点好奇和疑问。',
+  卖萌: '语气稍微俏皮一点。',
 }
 
 // 保留合成音频原有的起音和尾音，只加短暂的开头缓冲与音色处理。
@@ -108,13 +110,21 @@ function loadConfig() {
   } catch (error) {
     throw new Error(`读不了配置文件 ${CONFIG_PATH}：${error.message}`)
   }
+  const c = resolveConfig(raw)
+  if (!c.apiKey) throw new Error(`没填 API Key：${CONFIG_PATH} 里的 apiKey 是空的`)
+  if (!c.voice) throw new Error(`请为 ${c.model} 填写匹配的音色`)
+  return c
+}
+
+export function resolveConfig(raw) {
   const c = { ...DEFAULTS, ...raw }
   // 域名只取到 .com（/ .aliyuncs.com 结尾），丢掉后面的路径
   c.baseUrl = normalizeBase(c.baseUrl)
-  c.model = String(c.model || DEFAULTS.model).trim()
-  c.voice = String(c.voice || '').trim() || FALLBACK_VOICE
+  c.model = String(c.model || '').trim() || DEFAULTS.model
+  c.voice = String(c.voice || '').trim() || (Object.hasOwn(DEFAULT_VOICES, c.model) ? DEFAULT_VOICES[c.model] : '')
   c.format = ['wav', 'mp3', 'pcm', 'opus'].includes(String(c.format)) ? String(c.format) : 'wav'
-  c.speechRate = Number(c.speechRate) > 0 ? Number(c.speechRate) : 1.0
+  const rate = Number(c.speechRate)
+  c.speechRate = rate > 0 && Number.isFinite(rate) ? Math.min(2, Math.max(0.5, rate)) : 1
   c.sampleRate = [8000, 12000, 16000, 22050, 24000, 44100, 48000].includes(Number(c.sampleRate)) ? Number(c.sampleRate) : 24000
   c.maxCharsPerSegment = Math.min(300, Math.max(50, Number(c.maxCharsPerSegment) || 300))
   c.timeoutMs = Math.max(10000, Number(c.timeoutMs) || 30000)
@@ -123,7 +133,6 @@ function loadConfig() {
   c.hotFix = isObj(c.hotFix) ? c.hotFix : {}
   c.filters = { ...DEFAULTS.filters, ...(isObj(c.filters) ? c.filters : {}) }
   if (!FILTER_PRESETS[c.filters.preset]) c.filters.preset = 'medium'
-  if (!c.apiKey) throw new Error(`没填 API Key：${CONFIG_PATH} 里的 apiKey 是空的`)
   return c
 }
 
@@ -153,7 +162,7 @@ export function parseTone(text) {
   let desc = ''
   const clean = src.replace(TONE_RE, (m, name) => {
     const key = String(name).trim()
-    if (TONES[key]) {
+    if (Object.hasOwn(TONES, key)) {
       if (!desc) { tone = key; desc = TONES[key] }
       return ' '
     }
@@ -251,7 +260,14 @@ async function synthesizeSegment(text, instruction, c) {
   }
   if (Number(c.speechRate) !== 1) input.rate = Number(c.speechRate)
   if (instruction) input.instruction = instruction
-  if (c.hotFix && Object.keys(c.hotFix).length) input.hot_fix = c.hotFix
+  if (c.hotFix && Object.keys(c.hotFix).length) {
+    input.hot_fix = { ...c.hotFix }
+    for (const key of ['pronunciation', 'replace']) {
+      if (isObj(input.hot_fix[key])) {
+        input.hot_fix[key] = Object.entries(input.hot_fix[key]).map(([word, value]) => ({ [word]: value }))
+      }
+    }
+  }
   const body = { model: c.model, input, parameters: {} }
 
   let lastErr = ''
@@ -470,7 +486,7 @@ export function polish(audio, c, log) {
 export function prepare(text, c) {
   const { text: clean, tone, desc } = parseTone(text)
   const base = c.instruction || ''
-  const instruction = desc ? (base ? `${base}${base.endsWith('。') ? '' : '。'}${desc}` : desc) : base
+  const instruction = desc ? `${base}${base && !base.endsWith('。') ? '。' : ''}${desc}保持日常说话的节奏和清晰度。` : base
   return { text: clean, tone, instruction }
 }
 
@@ -479,6 +495,8 @@ export default async function tts({ text, outDir, log, raw = false }) {
   if (raw) c.filters = { ...c.filters, enabled: false }
   const { text: clean, tone, instruction } = prepare(String(text || ''), c)
   if (!clean) throw new Error('没有要念的文字')
+  const segs = splitText(clean, c.maxCharsPerSegment)
+  if (segs.length > 1) c.format = 'wav'
 
   const dir = outDir || TMP_DIR
   mkdirSync(dir, { recursive: true })
@@ -492,7 +510,6 @@ export default async function tts({ text, outDir, log, raw = false }) {
   }
 
   // 2. 切分
-  const segs = splitText(clean, c.maxCharsPerSegment)
   if (segs.length > 1) log?.info?.(`文字有点长，切成 ${segs.length} 段念`)
 
   // 3. 逐段合成
@@ -507,9 +524,8 @@ export default async function tts({ text, outDir, log, raw = false }) {
 
   // 4. 拼接 + 加工 + 落盘
   const merged = concatWav(bufs, log)
-  const audio = polish(merged, c, log)
-  const ext = c.format === 'mp3' ? 'mp3' : 'wav'
-  const file = join(dir, `tts-${Date.now()}.${ext}`)
+  const audio = c.format === 'wav' ? polish(merged, c, log) : merged
+  const file = join(dir, `tts-${Date.now()}.${c.format}`)
   writeFileSync(file, audio)
 
   if (c.cache) cacheSet(key, c.format, audio)
@@ -525,11 +541,12 @@ export async function testSynthesize(text, overrides = {}, { raw = false } = {})
   mkdirSync(dir, { recursive: true })
   const { text: clean, tone, instruction } = prepare(String(text || ''), c)
   const segs = splitText(clean, c.maxCharsPerSegment)
+  if (segs.length > 1) c.format = 'wav'
   const bufs = []
   for (const s of segs) bufs.push(await synthesizeSegment(s, instruction, c))
   const merged = concatWav(bufs, console)
-  const audio = polish(merged, c, console)
-  const file = join(dir, `test-${Date.now()}${raw ? '-raw' : ''}.${c.format === 'mp3' ? 'mp3' : 'wav'}`)
+  const audio = c.format === 'wav' ? polish(merged, c, console) : merged
+  const file = join(dir, `test-${Date.now()}${raw ? '-raw' : ''}.${c.format}`)
   writeFileSync(file, audio)
   return { file, segments: segs.length, bytes: audio.length, tone, instruction, text: clean }
 }
